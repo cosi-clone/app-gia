@@ -79,17 +79,45 @@ test('trailing empty or zero-only rows do not prevent duplicating real data rows
   assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 16, 2).value, 'Line 15');
 });
 
-test('hidden rows in data block are skipped and totalRows stops at exact last story row', () => {
-  const sheet = makeSheet({ maxR: 6, hiddenRows: [4] }); // startRow=2..6, eligible=[2,3,5,6]
+test('hidden rows in data block are skipped and never copied into duplicated rows', () => {
+  const sheet = makeSheet({ maxR: 6, hiddenRows: [4] }); // startRow=2..6, repeatRows=[2,3,5,6]
   const chunks = Array.from({ length: 7 }, (_, i) => `P${i + 1}`);
   const plan = ExcelLayout.makePlan({ sheets: [sheet] }, 0, 2, 2, chunks);
 
-  // Copy 0: rows 2,3,5,6 (4 chunks). Copy 1: rows 7(->2), 8(->3), 10(->5) (3 chunks).
-  assert.equal(plan.totalRows, 10);
-  assert.equal(plan.addedRows, 4);
-  assert.deepEqual(plan.storyRows, [2, 3, 5, 6, 7, 8, 10]);
-  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 10, 1).value, 'Code-5');
-  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 10, 2).value, 'P7');
+  // Copy 0: rows 2,3,5,6 (4 chunks). Copy 1: rows 7(->2), 8(->3), 9(->5) (3 chunks) — no hidden row copied!
+  assert.deepEqual(plan.repeatRows, [2, 3, 5, 6]);
+  assert.equal(plan.totalRows, 9);
+  assert.equal(plan.addedRows, 3);
+  assert.deepEqual(plan.storyRows, [2, 3, 5, 6, 7, 8, 9]);
+  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 9, 1).value, 'Code-5');
+  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 9, 2).value, 'P7');
+});
+
+test('blank rows and rows with only hidden-column values are never copied', () => {
+  const sheet = makeSheet({
+    maxR: 20,
+    maxC: 4,
+    dataRows: [1, 2, 3, 5, 6] // row 4 is blank, rows 7..20 are blank
+  });
+  // Hide column 4 and put helper values on blank rows 4 and 7..20
+  sheet.cols.set(4, { width: 80, hidden: true, style: 0 });
+  for (let r = 4; r <= 20; r++) {
+    sheet.cells.set(`D${r}`, { value: `hidden-${r}`, style: 0 });
+  }
+
+  const chunks = Array.from({ length: 7 }, (_, i) => `S${i + 1}`);
+  const plan = ExcelLayout.makePlan({ sheets: [sheet] }, 0, 2, 2, chunks);
+
+  assert.equal(plan.endRow, 6);
+  assert.deepEqual(plan.repeatRows, [2, 3, 5, 6]);
+  assert.equal(plan.totalRows, 9);
+  assert.equal(plan.addedRows, 3);
+  assert.deepEqual(plan.storyRows, [2, 3, 5, 6, 7, 8, 9]);
+  assert.equal(ExcelLayout.sourceRow(sheet, plan, 7), 2);
+  assert.equal(ExcelLayout.sourceRow(sheet, plan, 8), 3);
+  assert.equal(ExcelLayout.sourceRow(sheet, plan, 9), 5);
+  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 9, 1).value, 'Code-5');
+  assert.equal(ExcelLayout.cellAt(sheet, plan, chunks, 9, 2).value, 'S7');
 });
 
 test('merged cell on another column at boundary extends totalRows cleanly', () => {

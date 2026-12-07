@@ -1,36 +1,92 @@
 (function(root) {
   'use strict';
 
-  function repeatEnd(sheet, startRow) {
+  function getFilledRows(sheet, startRow) {
     const filledRows = new Set();
 
     for (const [ref, cell] of sheet.cells) {
       const value = String(cell.value ?? '').trim();
-
-      if (!value || /^[+-]?0+(?:[.,]0+)?$/.test(value)) {
+      if (!value || value === '-' || /^[+-]?0+(?:[.,]0+)?$/.test(value)) {
         continue;
       }
 
-      const row = +(ref.match(/\d+$/)?.[0] || 0);
+      const match = /^([A-Z]+)(\d+)$/i.exec(ref);
+      if (!match) continue;
 
-      if (row >= startRow && !sheet.rows.get(row)?.hidden) {
-        filledRows.add(row);
-      }
+      const col = root.ExcelWorkbook.colNum(match[1]);
+      const row = +match[2];
+
+      if (row < startRow) continue;
+      if (sheet.cols.get(col)?.hidden) continue;
+      if (sheet.rows.get(row)?.hidden) continue;
+
+      filledRows.add(row);
     }
 
+    return filledRows;
+  }
+
+  function findEndRow(sheet, startRow, filledRows) {
     let lastDataRow = 0;
+    let blankRun = 0;
 
     for (let row = startRow; row <= sheet.maxR; row++) {
       if (sheet.rows.get(row)?.hidden) continue;
 
       if (filledRows.has(row)) {
         lastDataRow = row;
+        blankRun = 0;
       } else if (lastDataRow) {
-        return lastDataRow;
+        blankRun++;
+        if (blankRun >= 3) {
+          return lastDataRow;
+        }
       }
     }
 
     return lastDataRow || sheet.maxR;
+  }
+
+  function buildRepeatRows(sheet, startRow, endRow, filledRows) {
+    const included = new Set();
+
+    for (let r = startRow; r <= endRow; r++) {
+      if (sheet.rows.get(r)?.hidden) continue;
+      if (filledRows.has(r)) included.add(r);
+    }
+
+    // Fallback when template has no text content at all: use visible rows.
+    if (!included.size) {
+      for (let r = startRow; r <= endRow; r++) {
+        if (!sheet.rows.get(r)?.hidden) included.add(r);
+      }
+    }
+
+    // Keep any vertical merge intact when at least one row in the merge is included.
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const m of sheet.merges) {
+        if (m.a.r < startRow || m.b.r > endRow) continue;
+        let touches = false;
+        for (let r = m.a.r; r <= m.b.r; r++) {
+          if (included.has(r)) {
+            touches = true;
+            break;
+          }
+        }
+        if (touches) {
+          for (let r = m.a.r; r <= m.b.r; r++) {
+            if (!included.has(r)) {
+              included.add(r);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    return [...included].sort((a, b) => a - b);
   }
 
   function makePlan(book, sheetIndex, column, startRow, chunks) {
@@ -48,7 +104,8 @@
       throw Error('Dòng bắt đầu cắt ngang một vùng ô gộp. Chọn dòng đầu vùng gộp hoặc dòng ngay sau vùng đó.');
     }
 
-    let endRow = repeatEnd(sheet, startRow);
+    const filledRows = getFilledRows(sheet, startRow);
+    let endRow = findEndRow(sheet, startRow, filledRows);
     let expanded = true;
     while (expanded) {
       expanded = false;
@@ -60,28 +117,33 @@
       }
     }
 
-    const eligible = [];
-    for (let r = startRow; r <= endRow; r++) {
+    const repeatRows = buildRepeatRows(sheet, startRow, endRow, filledRows);
+    const eligibleIndices = [];
+    for (let i = 0; i < repeatRows.length; i++) {
+      const r = repeatRows[i];
       if (sheet.rows.get(r)?.hidden) continue;
       if (sheet.merges.some(m => r >= m.a.r && r <= m.b.r && column >= m.a.c && column <= m.b.c)) continue;
-      eligible.push(r);
+      eligibleIndices.push(i);
     }
-    if (!eligible.length) {
-      throw Error('Vùng chọn không có ô phù hợp: các dòng đang ẩn hoặc cột nằm trong ô gộp.');
+    if (!eligibleIndices.length) {
+      throw Error('Vùng chọn không có ô phù hợp: các dòng đang ẩn, trống hoặc cột nằm trong ô gộp.');
     }
 
-    const blockLength = endRow - startRow + 1;
-    const copies = Math.max(1, Math.ceil(chunks.length / eligible.length));
+    const blockLength = repeatRows.length;
+    const copies = Math.max(1, Math.ceil(chunks.length / eligibleIndices.length));
     const lastIndex = chunks.length - 1;
-    const lastCopy = Math.floor(lastIndex / eligible.length);
-    const lastStoryRow = eligible[lastIndex % eligible.length] + lastCopy * blockLength;
+    const lastCopy = Math.floor(lastIndex / eligibleIndices.length);
+    const lastEligiblePos = eligibleIndices[lastIndex % eligibleIndices.length];
+    const lastStoryRow = lastCopy === 0
+      ? repeatRows[lastEligiblePos]
+      : endRow + (lastCopy - 1) * blockLength + lastEligiblePos + 1;
 
     let totalRows = Math.max(endRow, lastStoryRow);
     if (totalRows > endRow) {
       let extended = true;
       while (extended) {
         extended = false;
-        const src = startRow + ((totalRows - endRow - 1) % blockLength);
+        const src = repeatRows[(totalRows - endRow - 1) % blockLength];
         const offset = totalRows - src;
         for (const m of sheet.merges) {
           if (src >= m.a.r && src <= m.b.r) {
@@ -102,20 +164,23 @@
     const storyRows = [];
     const storyAt = new Map();
     for (let copy = 0; copy < copies; copy++) {
-      for (const row of eligible) {
+      for (const idx of eligibleIndices) {
         if (storyRows.length >= chunks.length) break;
-        const target = row + copy * blockLength;
+        const target = copy === 0
+          ? repeatRows[idx]
+          : endRow + (copy - 1) * blockLength + idx + 1;
         storyAt.set(target, storyRows.length);
         storyRows.push(target);
       }
     }
 
     return {
-      layoutVersion: 4,
+      layoutVersion: 5,
       sheetIndex,
       column,
       startRow,
       endRow,
+      repeatRows,
       blockLength,
       copies,
       totalRows,
@@ -128,6 +193,9 @@
   function sourceRow(sheet, plan, row) {
     const endRow = plan.endRow ?? sheet.maxR;
     if (row <= endRow) return row;
+    if (Array.isArray(plan.repeatRows) && plan.repeatRows.length) {
+      return plan.repeatRows[(row - endRow - 1) % plan.repeatRows.length];
+    }
     return plan.startRow + ((row - endRow - 1) % plan.blockLength);
   }
 
