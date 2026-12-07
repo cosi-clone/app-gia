@@ -6,7 +6,7 @@
   function controls(value){busy=value;for(const id of ['story-file','template-file'])$(id).disabled=value;for(const id of ['sheet','column','start-row'])$(id).disabled=value||!book;$('open-reader').disabled=value||!plan;}
   function updatePlan(){
     plan=null;
-    if(book&&state.allChunks.length){try{plan=ExcelLayout.makePlan(book,+$('sheet').value,+$('column').value,+$('start-row').value,state.allChunks.map(c=>c.text));$('plan-info').textContent=`${state.allChunks.length.toLocaleString('vi-VN')} đoạn • ${plan.totalRows.toLocaleString('vi-VN')} hàng Excel. ${plan.addedRows?`Lặp khối hàng ${plan.startRow}–${book.sheets[plan.sheetIndex].maxR} thêm ${plan.copies-1} lần (${plan.addedRows.toLocaleString('vi-VN')} hàng mới), kèm dữ liệu và định dạng các cột khác.`:'Template đã đủ hàng, không cần lặp thêm.'}`;}catch(e){$('plan-info').textContent=e.message;}}
+    if(book&&state.allChunks.length){try{plan=ExcelLayout.makePlan(book,+$('sheet').value,+$('column').value,+$('start-row').value,state.allChunks.map(c=>c.text));const endRow=plan.endRow??book.sheets[plan.sheetIndex].maxR;$('plan-info').textContent=`${state.allChunks.length.toLocaleString('vi-VN')} đoạn • ${plan.totalRows.toLocaleString('vi-VN')} hàng Excel. ${plan.addedRows?`Tự động nhân bản thêm ${plan.addedRows.toLocaleString('vi-VN')} hàng từ khối gốc ${plan.startRow}–${endRow} cho đủ truyện, kèm dữ liệu và định dạng các cột khác.`:'Template đã đủ hàng, không cần nhân bản thêm.'}`;}catch(e){$('plan-info').textContent=e.message;}}
     else $('plan-info').textContent='Tải truyện và chọn XLSX để xem số hàng cần dùng.';
     $('open-reader').disabled=busy||!plan;
   }
